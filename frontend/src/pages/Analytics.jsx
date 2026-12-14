@@ -11,7 +11,7 @@ import {
   Bar,
   Legend,
 } from "recharts";
-import { fetchAnalytics } from "../services/api";
+import { fetchAnalytics, getFriendlyErrorMessage } from "../services/api";
 
 export default function Analytics({ latestAssessment }) {
   const [data, setData] = useState(null);
@@ -24,8 +24,8 @@ export default function Analytics({ latestAssessment }) {
       .then((res) => {
         if (active) setData(res);
       })
-      .catch(() => {
-        if (active) setError("Could not load analytics from backend.");
+      .catch((err) => {
+        if (active) setError(getFriendlyErrorMessage(err, "Could not load analytics from backend."));
       })
       .finally(() => {
         if (active) setLoading(false);

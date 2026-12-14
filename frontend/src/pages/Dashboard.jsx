@@ -13,7 +13,7 @@ import {
   Cell,
 } from "recharts";
 import { Calendar, Clock, GraduationCap, Target, BarChart3, ArrowRight } from "lucide-react";
-import { fetchDashboard } from "../services/api";
+import { fetchDashboard, getFriendlyErrorMessage } from "../services/api";
 import MetricCard from "../components/MetricCard";
 import EmptyState from "../components/EmptyState";
 
@@ -35,8 +35,8 @@ export default function Dashboard({ latestAssessment, setLatestAssessment }) {
           setLatestAssessment(data.latest);
         }
       })
-      .catch(() => {
-        if (active) setError("Could not connect to the backend API.");
+      .catch((err) => {
+        if (active) setError(getFriendlyErrorMessage(err, "Could not load dashboard data."));
       })
       .finally(() => {
         if (active) setLoading(false);

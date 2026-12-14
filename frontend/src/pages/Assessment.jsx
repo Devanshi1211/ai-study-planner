@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Loader2, Sparkles } from "lucide-react";
-import { submitAssessment } from "../services/api";
+import { submitAssessment, getFriendlyErrorMessage } from "../services/api";
 
 const INITIAL_VALUES = {
   sleep_hours: 7,
@@ -43,7 +43,7 @@ export default function Assessment({ latestAssessment, setLatestAssessment }) {
       setLatestAssessment(result);
       navigate("/prediction");
     } catch (err) {
-      setError(err?.response?.data?.detail || "Failed to analyze assessment. Ensure backend is running.");
+      setError(getFriendlyErrorMessage(err, "Failed to analyze assessment. Please try again."));
     } finally {
       setLoading(false);
     }
