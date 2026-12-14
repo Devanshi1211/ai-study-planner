@@ -15,11 +15,12 @@ router = APIRouter(prefix="/api", tags=["study-planner"])
 
 @router.get("/health")
 def health_check():
+    metadata = ml_engine.get_metadata()
     return {
         "status": "ok",
         "database_mode": db_client.mode,
-        "dataset_records": int(len(ml_engine.df)),
-        "model_accuracy": round(ml_engine.r2_accuracy * 100, 2),
+        "dataset_records": metadata["total_records"],
+        "model_accuracy": metadata["model_accuracy"],
     }
 
 

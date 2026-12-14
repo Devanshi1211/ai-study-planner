@@ -1,4 +1,13 @@
+import gc
+import json
+import os
 from pathlib import Path
+
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
 import joblib
 import pandas as pd
 from sklearn.cluster import KMeans
@@ -11,6 +20,7 @@ DATASET_PATH = PROJECT_ROOT / "data (1).csv"
 MODELS_DIR = BACKEND_DIR / "ml_models"
 RF_MODEL_PATH = MODELS_DIR / "random_forest.joblib"
 KM_MODEL_PATH = MODELS_DIR / "kmeans.joblib"
+METADATA_PATH = MODELS_DIR / "metadata.json"
 
 FEATURE_COLUMNS = [
     "sleep_hours",
@@ -24,46 +34,126 @@ FEATURE_COLUMNS = [
 
 
 class StudyMLEngine:
-    """Loads the dataset once and serves Random Forest & KMeans predictions."""
+    """Lazy-loads Random Forest & KMeans models and precomputed analytics metadata."""
 
     def __init__(self):
-        self.df = None
         self.rf_model = None
         self.kmeans = None
-        self.r2_accuracy = 0.0
-        self._initialize()
+        self._metadata = None
 
     def _load_data(self):
-        df = pd.read_csv(DATASET_PATH)
+        use_cols = ["study_hours", *FEATURE_COLUMNS, "performance"]
+        df = pd.read_csv(
+            DATASET_PATH,
+            usecols=lambda col: col.strip().lower() in use_cols,
+        )
         df.columns = df.columns.str.strip().str.lower()
-        if "name" in df.columns:
-            df = df.drop(columns=["name"])
         return df.dropna()
 
-    def _initialize(self):
-        self.df = self._load_data()
-        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    def _compute_and_save_metadata(self, df, rf_model, kmeans):
+        y_pred = rf_model.predict(df[FEATURE_COLUMNS])
+        r2 = float(r2_score(df["performance"], y_pred))
+        del y_pred
 
+        sample_df = df.sample(n=min(240, len(df)), random_state=42)
+        focus_vs_performance = [
+            {
+                "focus_level": float(row["focus_level"]),
+                "performance": float(row["performance"]),
+            }
+            for _, row in sample_df.iterrows()
+        ]
+        del sample_df
+
+        cluster_series = kmeans.predict(df[["study_hours", "performance"]])
+        cluster_counts = {0: 0, 1: 0, 2: 0}
+        for cid in cluster_series:
+            cluster_counts[int(cid)] = cluster_counts.get(int(cid), 0) + 1
+        del cluster_series
+
+        metadata = {
+            "total_records": int(len(df)),
+            "model_accuracy": round(r2 * 100, 2),
+            "r2_score": round(r2, 4),
+            "dataset_averages": {
+                "performance": round(float(df["performance"].mean()), 2),
+                "sleep_hours": round(float(df["sleep_hours"].mean()), 2),
+                "focus_level": round(float(df["focus_level"].mean()), 2),
+                "attendance": round(float(df["attendance"].mean()), 2),
+                "study_hours": round(float(df["study_hours"].mean()), 2),
+            },
+            "focus_vs_performance": focus_vs_performance,
+            "cluster_distribution": [
+                {"group": "Group 1: Average Learner", "count": cluster_counts[0]},
+                {"group": "Group 2: Top Performer", "count": cluster_counts[1]},
+                {"group": "Group 3: Needs Improvement", "count": cluster_counts[2]},
+            ],
+            "habit_averages": [
+                {"metric": "Sleep (hrs)", "average": round(float(df["sleep_hours"].mean()), 2)},
+                {"metric": "Focus (/10)", "average": round(float(df["focus_level"].mean()), 2)},
+                {"metric": "Stress (/10)", "average": round(float(df["stress_level"].mean()), 2)},
+                {"metric": "Screen (hrs)", "average": round(float(df["screen_time"].mean()), 2)},
+                {"metric": "Activity (hrs)", "average": round(float(df["physical_activity"].mean()), 2)},
+            ],
+        }
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        METADATA_PATH.write_text(json.dumps(metadata), encoding="utf-8")
+        return metadata
+
+    def _ensure_models_loaded(self):
+        if self.rf_model is not None and self.kmeans is not None:
+            return
+
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
         if RF_MODEL_PATH.exists() and KM_MODEL_PATH.exists():
             self.rf_model = joblib.load(RF_MODEL_PATH)
             self.kmeans = joblib.load(KM_MODEL_PATH)
-        else:
-            X = self.df[FEATURE_COLUMNS]
-            y = self.df["performance"]
+            if not METADATA_PATH.exists():
+                df = self._load_data()
+                self._metadata = self._compute_and_save_metadata(df, self.rf_model, self.kmeans)
+                del df
+                gc.collect()
+            return
 
-            self.rf_model = RandomForestRegressor(n_estimators=50)
-            self.rf_model.fit(X, y)
+        df = self._load_data()
+        X = df[FEATURE_COLUMNS]
+        y = df["performance"]
 
-            self.kmeans = KMeans(n_clusters=3, random_state=42)
-            self.kmeans.fit(self.df[["study_hours", "performance"]])
+        rf_model = RandomForestRegressor(
+            n_estimators=50,
+            max_depth=14,
+            min_samples_leaf=5,
+            random_state=42,
+            n_jobs=1,
+        )
+        rf_model.fit(X, y)
 
-            joblib.dump(self.rf_model, RF_MODEL_PATH)
-            joblib.dump(self.kmeans, KM_MODEL_PATH)
+        kmeans = KMeans(n_clusters=3, random_state=42)
+        kmeans.fit(df[["study_hours", "performance"]])
 
-        y_pred = self.rf_model.predict(self.df[FEATURE_COLUMNS])
-        self.r2_accuracy = float(r2_score(self.df["performance"], y_pred))
+        joblib.dump(rf_model, RF_MODEL_PATH, compress=3)
+        joblib.dump(kmeans, KM_MODEL_PATH, compress=3)
+        self._metadata = self._compute_and_save_metadata(df, rf_model, kmeans)
+
+        del X, y, df
+        gc.collect()
+
+        self.rf_model = rf_model
+        self.kmeans = kmeans
+
+    def get_metadata(self) -> dict:
+        if self._metadata is not None:
+            return self._metadata
+        if METADATA_PATH.exists():
+            self._metadata = json.loads(METADATA_PATH.read_text(encoding="utf-8"))
+            return self._metadata
+        self._ensure_models_loaded()
+        return self._metadata
 
     def predict(self, inputs: dict) -> dict:
+        self._ensure_models_loaded()
+        metadata = self.get_metadata()
+
         user_data = [[
             inputs["sleep_hours"],
             inputs["focus_level"],
@@ -100,7 +190,7 @@ class StudyMLEngine:
             "advice": advice,
             "cluster_id": cluster_id,
             "cluster_label": cluster_label,
-            "model_accuracy": round(self.r2_accuracy * 100, 2),
+            "model_accuracy": metadata["model_accuracy"],
         }
 
 
