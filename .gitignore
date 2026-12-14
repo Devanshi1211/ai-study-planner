@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+backend/.env
+backend/local_store.json
+backend/ml_models/*.joblib
+study_report.pdf
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env
